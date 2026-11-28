@@ -546,3 +546,51 @@ BEGIN
     END IF;
 END
 $$;
+
+-- A zero method total has no amount percentage, even with successful payments.
+BEGIN;
+
+DELETE FROM payments WHERE payment_method = 'PAYPAL';
+INSERT INTO payments (id, order_id, payment_method, status, amount, paid_at) VALUES
+    (301, 2, 'PAYPAL', 'SUCCESS', 10.00, '2026-02-01 16:50:00'),
+    (302, 2, 'PAYPAL', 'REFUNDED', -10.00, NULL);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM payment_method_summary
+        WHERE payment_method = 'PAYPAL'
+          AND payment_count = 2 AND success_count = 1 AND refunded_count = 1
+          AND total_payment_amount = 0.00 AND average_payment_amount = 0.00
+          AND successful_payment_amount = 10.00
+          AND refunded_payment_amount = -10.00
+          AND unsettled_payment_amount = 0.00
+          AND successful_payment_rate_percent = 50.00
+          AND successful_payment_amount_percent IS NULL
+          AND timestamped_payment_count = 1 AND missing_paid_at_count = 1
+          AND timestamp_coverage_percent = 50.00
+    ) THEN
+        RAISE EXCEPTION 'Zero method total must preserve counts and leave amount share undefined';
+    END IF;
+END
+$$;
+
+UPDATE payments SET amount = 10.00 WHERE id = 302;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM payment_method_summary
+        WHERE payment_method = 'PAYPAL'
+          AND payment_count = 2 AND total_payment_amount = 20.00
+          AND average_payment_amount = 10.00
+          AND successful_payment_amount_percent = 50.00
+          AND successful_payment_rate_percent = 50.00
+          AND timestamp_coverage_percent = 50.00
+    ) THEN
+        RAISE EXCEPTION 'A nonzero method total must restore the successful amount share';
+    END IF;
+END
+$$;
+
+ROLLBACK;
