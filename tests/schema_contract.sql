@@ -244,3 +244,47 @@ END
 $$;
 
 ROLLBACK;
+
+-- Both relaxing required columns and tightening optional columns are drift.
+BEGIN;
+
+DO $$
+DECLARE
+    scenario RECORD;
+BEGIN
+    FOR scenario IN
+        SELECT * FROM (VALUES
+            ('users', 'first_name', 'NO', 'YES', 'DROP', 'SET'),
+            ('addresses', 'postal_code', 'YES', 'NO', 'SET', 'DROP')
+        ) AS cases(table_name, column_name, expected_nullable, changed_nullable,
+                   change_action, restore_action)
+    LOOP
+        EXECUTE FORMAT('ALTER TABLE %I ALTER COLUMN %I %s NOT NULL',
+            scenario.table_name, scenario.column_name, scenario.change_action);
+
+        IF NOT EXISTS (
+            SELECT 1 FROM column_schema_contract_report report
+            WHERE report.table_name = scenario.table_name
+              AND report.column_name = scenario.column_name
+              AND expected_is_nullable = scenario.expected_nullable
+              AND actual_is_nullable = scenario.changed_nullable
+              AND contract_status = 'NULLABILITY_MISMATCH'
+        ) OR (SELECT COUNT(*) FROM column_schema_contract_report
+              WHERE contract_status = 'MATCH') <> 27
+          OR (SELECT COUNT(*) FROM column_schema_contract_report) <> 28 THEN
+            RAISE EXCEPTION 'Nullability drift was not isolated to %.%',
+                scenario.table_name, scenario.column_name;
+        END IF;
+
+        EXECUTE FORMAT('ALTER TABLE %I ALTER COLUMN %I %s NOT NULL',
+            scenario.table_name, scenario.column_name, scenario.restore_action);
+
+        IF (SELECT COUNT(*) FROM column_schema_contract_report
+            WHERE contract_status = 'MATCH') <> 28 THEN
+            RAISE EXCEPTION 'Restored nullability did not recover all column contracts';
+        END IF;
+    END LOOP;
+END
+$$;
+
+ROLLBACK;
