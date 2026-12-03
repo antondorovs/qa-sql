@@ -288,3 +288,58 @@ END
 $$;
 
 ROLLBACK;
+
+-- Extra and renamed columns must not disappear from the schema report.
+BEGIN;
+
+ALTER TABLE users ADD COLUMN qa_contract_probe TEXT;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM column_schema_contract_report
+        WHERE table_name = 'users' AND column_name = 'qa_contract_probe'
+          AND expected_data_type IS NULL AND actual_data_type = 'text'
+          AND contract_status = 'UNEXPECTED_COLUMN'
+    ) OR (SELECT COUNT(*) FROM column_schema_contract_report) <> 29
+      OR (SELECT COUNT(*) FROM column_schema_contract_report
+          WHERE contract_status = 'MATCH') <> 28 THEN
+        RAISE EXCEPTION 'Extra column was not isolated from the expected schema';
+    END IF;
+END
+$$;
+
+ALTER TABLE users DROP COLUMN qa_contract_probe;
+ALTER TABLE users RENAME COLUMN first_name TO qa_renamed_first_name;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM column_schema_contract_report
+        WHERE table_name = 'users' AND column_name = 'first_name'
+          AND actual_data_type IS NULL AND contract_status = 'MISSING_COLUMN'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM column_schema_contract_report
+        WHERE table_name = 'users' AND column_name = 'qa_renamed_first_name'
+          AND expected_data_type IS NULL AND contract_status = 'UNEXPECTED_COLUMN'
+    ) OR (SELECT COUNT(*) FROM column_schema_contract_report) <> 29
+      OR (SELECT COUNT(*) FROM column_schema_contract_report
+          WHERE contract_status = 'MATCH') <> 27 THEN
+        RAISE EXCEPTION 'Renamed column must produce one missing and one unexpected row';
+    END IF;
+END
+$$;
+
+ALTER TABLE users RENAME COLUMN qa_renamed_first_name TO first_name;
+
+DO $$
+BEGIN
+    IF (SELECT COUNT(*) FROM column_schema_contract_report) <> 28
+       OR (SELECT COUNT(*) FROM column_schema_contract_report
+           WHERE contract_status = 'MATCH') <> 28 THEN
+        RAISE EXCEPTION 'Restored column name did not recover the schema baseline';
+    END IF;
+END
+$$;
+
+ROLLBACK;
