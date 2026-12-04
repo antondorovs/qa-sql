@@ -343,3 +343,40 @@ END
 $$;
 
 ROLLBACK;
+
+-- Each missing primary key must remain visible without changing other tables.
+BEGIN;
+
+DO $$
+DECLARE
+    target_table TEXT;
+BEGIN
+    FOREACH target_table IN ARRAY ARRAY['users', 'addresses', 'orders', 'payments']
+    LOOP
+        EXECUTE FORMAT('ALTER TABLE %I DROP CONSTRAINT %I',
+            target_table, target_table || '_pkey');
+
+        IF NOT EXISTS (
+            SELECT 1 FROM primary_key_contract_report report
+            WHERE report.table_name = target_table
+              AND expected_column_name = 'id' AND actual_column_name IS NULL
+              AND contract_status = 'MISSING_PRIMARY_KEY'
+        ) OR (SELECT COUNT(*) FROM primary_key_contract_report) <> 4
+          OR (SELECT COUNT(*) FROM primary_key_contract_report
+              WHERE contract_status = 'MATCH') <> 3 THEN
+            RAISE EXCEPTION 'Missing primary key was not isolated to %', target_table;
+        END IF;
+
+        EXECUTE FORMAT('ALTER TABLE %I ADD CONSTRAINT %I PRIMARY KEY (id)',
+            target_table, target_table || '_pkey');
+
+        IF (SELECT COUNT(*) FROM primary_key_contract_report) <> 4
+           OR (SELECT COUNT(*) FROM primary_key_contract_report
+               WHERE contract_status = 'MATCH') <> 4 THEN
+            RAISE EXCEPTION 'Restored primary key did not recover all table contracts';
+        END IF;
+    END LOOP;
+END
+$$;
+
+ROLLBACK;
