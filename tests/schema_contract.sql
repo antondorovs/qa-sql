@@ -380,3 +380,46 @@ END
 $$;
 
 ROLLBACK;
+
+-- A composite replacement changes both key membership and the id position.
+BEGIN;
+
+ALTER TABLE payments DROP CONSTRAINT payments_pkey;
+ALTER TABLE payments ADD CONSTRAINT payments_pkey PRIMARY KEY (order_id, id);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM primary_key_contract_report
+        WHERE table_name = 'payments'
+          AND expected_column_name = 'id' AND actual_column_name = 'id'
+          AND expected_ordinal_position = 1 AND actual_ordinal_position = 2
+          AND contract_status = 'PRIMARY_KEY_MISMATCH'
+    ) OR NOT EXISTS (
+        SELECT 1 FROM primary_key_contract_report
+        WHERE table_name = 'payments'
+          AND expected_column_name IS NULL AND actual_column_name = 'order_id'
+          AND actual_ordinal_position = 1
+          AND contract_status = 'UNEXPECTED_PRIMARY_KEY'
+    ) OR (SELECT COUNT(*) FROM primary_key_contract_report) <> 5
+      OR (SELECT COUNT(*) FROM primary_key_contract_report
+          WHERE contract_status = 'MATCH') <> 3 THEN
+        RAISE EXCEPTION 'Composite key drift must expose the extra column and reordered id';
+    END IF;
+END
+$$;
+
+ALTER TABLE payments DROP CONSTRAINT payments_pkey;
+ALTER TABLE payments ADD CONSTRAINT payments_pkey PRIMARY KEY (id);
+
+DO $$
+BEGIN
+    IF (SELECT COUNT(*) FROM primary_key_contract_report) <> 4
+       OR (SELECT COUNT(*) FROM primary_key_contract_report
+           WHERE contract_status = 'MATCH') <> 4 THEN
+        RAISE EXCEPTION 'Restoring the single-column key did not recover all key contracts';
+    END IF;
+END
+$$;
+
+ROLLBACK;
